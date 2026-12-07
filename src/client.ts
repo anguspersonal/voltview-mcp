@@ -69,10 +69,14 @@ export class VoltViewApiError extends Error {
   }
 }
 
+export const DEFAULT_TIMEOUT_MS = 30_000;
+
 export interface LiveClientOptions {
   apiKey: string;
   baseUrl?: string;
   fetchImpl?: typeof fetch;
+  /** Abort an upstream request after this many milliseconds (default 30s). */
+  timeoutMs?: number;
 }
 
 /**
@@ -85,6 +89,7 @@ export class LiveVoltViewClient implements VoltViewClient {
   private readonly apiKey: string;
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly timeoutMs: number;
 
   constructor(options: LiveClientOptions) {
     const trimmedKey = options.apiKey.trim();
@@ -96,6 +101,7 @@ export class LiveVoltViewClient implements VoltViewClient {
     this.apiKey = trimmedKey;
     this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
   private async get<T>(
@@ -117,6 +123,7 @@ export class LiveVoltViewClient implements VoltViewClient {
         "x-api-key": this.apiKey,
         Accept: "application/json",
       },
+      signal: AbortSignal.timeout(this.timeoutMs),
     });
 
     if (!response.ok) {

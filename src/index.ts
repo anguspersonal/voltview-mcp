@@ -18,6 +18,13 @@ export interface RuntimeConfig {
   baseUrl: string;
   host: string;
   port: number;
+  allowedOrigins: string[];
+  allowKeyPassthrough: boolean;
+  rateLimitPerMinute?: number;
+}
+
+function isTruthy(value: string | undefined): boolean {
+  return value === "1" || value?.toLowerCase() === "true";
 }
 
 export function resolveRuntimeConfig(
@@ -25,21 +32,35 @@ export function resolveRuntimeConfig(
   env: NodeJS.ProcessEnv,
 ): RuntimeConfig {
   const hasMockFlag = argv.includes("--mock");
-  const hasMockEnv =
-    env.VOLTVIEW_MOCK === "1" ||
-    env.VOLTVIEW_MOCK?.toLowerCase() === "true";
+  const hasMockEnv = isTruthy(env.VOLTVIEW_MOCK);
   const hasHttpFlag = argv.includes("--http");
   const hasHttpEnv = env.MCP_TRANSPORT?.toLowerCase() === "http";
   const transport: "stdio" | "http" =
     hasHttpFlag || hasHttpEnv ? "http" : "stdio";
 
   const baseUrl = env.VOLTVIEW_BASE_URL?.trim() || DEFAULT_BASE_URL;
-  const host = env.HOST?.trim() || "0.0.0.0";
+  const isMock = hasMockFlag || hasMockEnv;
+  // Mock data is safe to serve publicly. A live server holds a real account
+  // key and has no caller authentication, so it stays on loopback unless
+  // HOST is set explicitly.
+  const host = env.HOST?.trim() || (isMock ? "0.0.0.0" : "127.0.0.1");
   const parsedPort = Number.parseInt(env.PORT ?? "3000", 10);
   const port = Number.isFinite(parsedPort) && parsedPort >= 0 ? parsedPort : 3000;
 
-  if (hasMockFlag || hasMockEnv) {
-    return { mode: "mock", transport, baseUrl, host, port };
+  const allowedOrigins = (env.MCP_ALLOWED_ORIGINS ?? "")
+    .split(",")
+    .map((o) => o.trim())
+    .filter(Boolean);
+  const allowKeyPassthrough =
+    argv.includes("--allow-key-passthrough") ||
+    isTruthy(env.VOLTVIEW_ALLOW_KEY_PASSTHROUGH);
+  const parsedRate = Number.parseInt(env.MCP_RATE_LIMIT_PER_MINUTE ?? "", 10);
+  const rateLimitPerMinute =
+    Number.isFinite(parsedRate) && parsedRate >= 0 ? parsedRate : undefined;
+  const http = { allowedOrigins, allowKeyPassthrough, rateLimitPerMinute };
+
+  if (isMock) {
+    return { mode: "mock", transport, baseUrl, host, port, ...http };
   }
 
   const apiKey = env.VOLTVIEW_API_KEY?.trim();
@@ -49,7 +70,7 @@ export function resolveRuntimeConfig(
     );
   }
 
-  return { mode: "live", transport, apiKey, baseUrl, host, port };
+  return { mode: "live", transport, apiKey, baseUrl, host, port, ...http };
 }
 
 async function main(): Promise<void> {
@@ -62,12 +83,23 @@ async function main(): Promise<void> {
       baseUrl: config.baseUrl,
       host: config.host,
       port: config.port,
+      allowedOrigins: config.allowedOrigins,
+      allowKeyPassthrough: config.allowKeyPassthrough,
+      rateLimitPerMinute: config.rateLimitPerMinute,
     });
+    const passthrough = config.allowKeyPassthrough
+      ? "x-api-key pass-through ON"
+      : "x-api-key pass-through off";
     console.error(
       config.mode === "mock"
-        ? `voltview-mcp listening on ${url} (Streamable HTTP, mock mode; optional x-api-key pass-through enabled)`
-        : `voltview-mcp listening on ${url} (Streamable HTTP, live mode: ${config.baseUrl})`,
+        ? `voltview-mcp listening on ${url} (Streamable HTTP, mock mode; ${passthrough})`
+        : `voltview-mcp listening on ${url} (Streamable HTTP, live mode: ${config.baseUrl}; ${passthrough})`,
     );
+    if (config.mode === "live" && config.host !== "127.0.0.1" && config.host !== "localhost") {
+      console.error(
+        "WARNING: live mode is bound to a non-loopback host. This server does not authenticate callers, so anyone who can reach it can read the configured VoltView account. Put it behind your own auth.",
+      );
+    }
     return;
   }
 

@@ -5,6 +5,24 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { startVoltViewHttpServer } from "../src/http.js";
 import { resolveRuntimeConfig } from "../src/index.js";
 
+const TOOLS_LIST = { jsonrpc: "2.0", id: 1, method: "tools/list" };
+
+function postJson(
+  url: string,
+  body: unknown,
+  headers: Record<string, string> = {},
+): Promise<Response> {
+  return fetch(url, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      ...headers,
+    },
+    body: JSON.stringify(body),
+  });
+}
+
 describe("Streamable HTTP MCP server", () => {
   let httpServer: Server | undefined;
   let mcpClient: Client | undefined;
@@ -20,7 +38,7 @@ describe("Streamable HTTP MCP server", () => {
     }
   });
 
-  it("serves /health and handles all 14 tools over Streamable HTTP in mock mode", async () => {
+  it("serves /health and handles all 16 tools over Streamable HTTP in mock mode", async () => {
     const started = await startVoltViewHttpServer({
       mode: "mock",
       host: "127.0.0.1",
@@ -50,7 +68,7 @@ describe("Streamable HTTP MCP server", () => {
     await mcpClient.connect(transport);
 
     const { tools } = await mcpClient.listTools();
-    expect(tools).toHaveLength(14);
+    expect(tools).toHaveLength(16);
 
     const sitesRes = await mcpClient.callTool({
       name: "list_sites",
@@ -89,6 +107,7 @@ describe("Streamable HTTP MCP server", () => {
       host: "127.0.0.1",
       port: 0,
       fetchImpl: mockFetch,
+      allowKeyPassthrough: true,
     });
     httpServer = started.server;
 
@@ -120,6 +139,95 @@ describe("Streamable HTTP MCP server", () => {
     const headers = new Headers(init?.headers);
     expect(headers.get("x-api-key")).toBe("vv_caller_key_123");
     expect(headers.get("authorization")).toBeNull();
+  });
+
+  it("rejects x-api-key when pass-through is not enabled", async () => {
+    const mockFetch = vi.fn<typeof fetch>();
+    const started = await startVoltViewHttpServer({
+      mode: "mock",
+      host: "127.0.0.1",
+      port: 0,
+      fetchImpl: mockFetch,
+    });
+    httpServer = started.server;
+
+    const res = await postJson(started.url, TOOLS_LIST, {
+      "x-api-key": "vv_caller_key_123",
+    });
+    expect(res.status).toBe(403);
+    const body = await res.json();
+    expect(body.error.message).toContain("pass-through is disabled");
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects browser origins that are not allow-listed and accepts listed ones", async () => {
+    const started = await startVoltViewHttpServer({
+      mode: "mock",
+      host: "127.0.0.1",
+      port: 0,
+      allowedOrigins: ["https://claude.ai"],
+    });
+    httpServer = started.server;
+
+    const blocked = await postJson(started.url, TOOLS_LIST, {
+      Origin: "https://evil.example",
+    });
+    expect(blocked.status).toBe(403);
+    expect(blocked.headers.get("access-control-allow-origin")).toBeNull();
+
+    const allowed = await postJson(started.url, TOOLS_LIST, {
+      Origin: "https://claude.ai",
+    });
+    expect(allowed.status).toBe(200);
+    expect(allowed.headers.get("access-control-allow-origin")).toBe(
+      "https://claude.ai",
+    );
+
+    const noOrigin = await postJson(started.url, TOOLS_LIST);
+    expect(noOrigin.status).toBe(200);
+  });
+
+  it("caps request body size and rate-limits per client", async () => {
+    const started = await startVoltViewHttpServer({
+      mode: "mock",
+      host: "127.0.0.1",
+      port: 0,
+      maxBodyBytes: 256,
+      rateLimitPerMinute: 2,
+    });
+    httpServer = started.server;
+
+    const oversized = await postJson(started.url, {
+      ...TOOLS_LIST,
+      params: { padding: "x".repeat(1024) },
+    });
+    expect(oversized.status).toBe(413);
+
+    const second = await postJson(started.url, TOOLS_LIST);
+    expect(second.status).toBe(200);
+    const third = await postJson(started.url, TOOLS_LIST);
+    expect(third.status).toBe(429);
+    expect(third.headers.get("retry-after")).toBe("60");
+  });
+
+  it("keeps live mode on loopback unless HOST is set, and parses hardening env", () => {
+    const live = resolveRuntimeConfig(["--http"], { VOLTVIEW_API_KEY: "k" });
+    expect(live.host).toBe("127.0.0.1");
+    expect(live.allowKeyPassthrough).toBe(false);
+    expect(live.allowedOrigins).toEqual([]);
+
+    const mock = resolveRuntimeConfig(["--http", "--mock"], {
+      MCP_ALLOWED_ORIGINS: "https://claude.ai, https://claude.com",
+      VOLTVIEW_ALLOW_KEY_PASSTHROUGH: "true",
+      MCP_RATE_LIMIT_PER_MINUTE: "30",
+    });
+    expect(mock.host).toBe("0.0.0.0");
+    expect(mock.allowedOrigins).toEqual([
+      "https://claude.ai",
+      "https://claude.com",
+    ]);
+    expect(mock.allowKeyPassthrough).toBe(true);
+    expect(mock.rateLimitPerMinute).toBe(30);
   });
 
   it("parses --http and MCP_TRANSPORT=http in resolveRuntimeConfig", () => {

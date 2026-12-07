@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { VoltViewClient } from "./client.js";
 import { VoltViewApiError } from "./client.js";
+import { auditInvoices, getContractRenewals } from "./analysis.js";
 
 const READ_ONLY_ANNOTATIONS = {
   readOnlyHint: true,
@@ -97,6 +98,8 @@ export const TOOL_NAMES = [
   "get_emissions",
   "get_degree_days",
   "get_energy_recommendations",
+  "audit_invoices",
+  "get_contract_renewals",
 ] as const;
 
 export function registerVoltViewTools(
@@ -316,5 +319,43 @@ export function registerVoltViewTools(
     {},
     READ_ONLY_ANNOTATIONS,
     async () => runTool(() => client.getEnergyRecommendations()),
+  );
+
+  // --- Composed analyses (several endpoints joined server-side) ---
+
+  server.tool(
+    "audit_invoices",
+    "Audit supplier invoices against contracted tariffs in one call. Matches each billed MPAN/MPRN to its site and tariff, then flags unit rates above contract (with a minimum GBP overcharge), estimated readings, charges outside the contract period, and unmatched meters. Prefer this over joining get_invoices, get_tariffs and get_site_meters by hand (requires sites:read, meters:read, tariffs:read, invoices:read).",
+    {
+      siteId: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Optional site identifier. Omit to audit every site."),
+      includeClean: z
+        .boolean()
+        .optional()
+        .describe("Also return supply points with no findings (default false)."),
+    },
+    READ_ONLY_ANNOTATIONS,
+    async ({ siteId, includeClean }) =>
+      runTool(() => auditInvoices(client, { siteId, includeClean })),
+  );
+
+  server.tool(
+    "get_contract_renewals",
+    "List energy contracts that have expired or end within a look-ahead window, soonest first, with current rates and each site's annual spend to help decide what to tender first (requires sites:read, tariffs:read; costs:read is optional).",
+    {
+      withinDays: z
+        .number()
+        .int()
+        .min(1)
+        .max(1095)
+        .optional()
+        .describe("Look-ahead window in days (default 120)."),
+    },
+    READ_ONLY_ANNOTATIONS,
+    async ({ withinDays }) =>
+      runTool(() => getContractRenewals(client, { withinDays })),
   );
 }
