@@ -2,14 +2,22 @@
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { DEFAULT_BASE_URL, LiveVoltViewClient, type VoltViewClient } from "./client.js";
+import {
+  DEFAULT_BASE_URL,
+  LiveVoltViewClient,
+  type VoltViewClient,
+} from "./client.js";
+import { startVoltViewHttpServer } from "./http.js";
 import { MockVoltViewClient } from "./mock-data.js";
 import { createVoltViewServer } from "./server.js";
 
 export interface RuntimeConfig {
   mode: "mock" | "live";
+  transport: "stdio" | "http";
   apiKey?: string;
   baseUrl: string;
+  host: string;
+  port: number;
 }
 
 export function resolveRuntimeConfig(
@@ -20,10 +28,18 @@ export function resolveRuntimeConfig(
   const hasMockEnv =
     env.VOLTVIEW_MOCK === "1" ||
     env.VOLTVIEW_MOCK?.toLowerCase() === "true";
+  const hasHttpFlag = argv.includes("--http");
+  const hasHttpEnv = env.MCP_TRANSPORT?.toLowerCase() === "http";
+  const transport: "stdio" | "http" =
+    hasHttpFlag || hasHttpEnv ? "http" : "stdio";
+
   const baseUrl = env.VOLTVIEW_BASE_URL?.trim() || DEFAULT_BASE_URL;
+  const host = env.HOST?.trim() || "0.0.0.0";
+  const parsedPort = Number.parseInt(env.PORT ?? "3000", 10);
+  const port = Number.isFinite(parsedPort) && parsedPort >= 0 ? parsedPort : 3000;
 
   if (hasMockFlag || hasMockEnv) {
-    return { mode: "mock", baseUrl };
+    return { mode: "mock", transport, baseUrl, host, port };
   }
 
   const apiKey = env.VOLTVIEW_API_KEY?.trim();
@@ -33,11 +49,27 @@ export function resolveRuntimeConfig(
     );
   }
 
-  return { mode: "live", apiKey, baseUrl };
+  return { mode: "live", transport, apiKey, baseUrl, host, port };
 }
 
 async function main(): Promise<void> {
   const config = resolveRuntimeConfig(process.argv.slice(2), process.env);
+
+  if (config.transport === "http") {
+    const { url } = await startVoltViewHttpServer({
+      mode: config.mode,
+      apiKey: config.apiKey,
+      baseUrl: config.baseUrl,
+      host: config.host,
+      port: config.port,
+    });
+    console.error(
+      config.mode === "mock"
+        ? `voltview-mcp listening on ${url} (Streamable HTTP, mock mode; optional x-api-key pass-through enabled)`
+        : `voltview-mcp listening on ${url} (Streamable HTTP, live mode: ${config.baseUrl})`,
+    );
+    return;
+  }
 
   const client: VoltViewClient =
     config.mode === "mock"
@@ -61,7 +93,10 @@ async function main(): Promise<void> {
 function isDirectExecution(): boolean {
   if (!process.argv[1]) return false;
   try {
-    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+    return (
+      realpathSync(process.argv[1]) ===
+      realpathSync(fileURLToPath(import.meta.url))
+    );
   } catch {
     return false;
   }

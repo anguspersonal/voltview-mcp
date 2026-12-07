@@ -4,7 +4,24 @@ A standalone, read-only [Model Context Protocol (MCP)](https://modelcontextproto
 
 It includes a `--mock` mode backed by a realistic 4-site UK commercial portfolio so you can test multi-site energy workflows in Claude Desktop in 60 seconds without generating an API key.
 
-## 60-second setup in Claude Desktop
+## Zero-install remote connector (Claude.ai + Claude Desktop)
+
+To let someone test the portfolio without cloning the repo or installing Node, run `voltview-mcp` over stateless Streamable HTTP (`POST /mcp`, plus `GET /health`):
+
+```bash
+npm install
+npm run build
+npm run start:http
+# Listening on http://127.0.0.1:3000/mcp (mock mode; optional x-api-key pass-through enabled)
+```
+
+Deploy the included `Dockerfile` to Fly.io, Railway, Render, or Cloud Run (defaults to `MCP_TRANSPORT=http`, `VOLTVIEW_MOCK=true`, `PORT=3000`). Once deployed at an HTTPS URL:
+
+1. In Claude.ai or Claude Desktop, open **Settings -> Connectors -> Add custom connector**.
+2. Paste `https://<your-host>/mcp` and save.
+3. Start asking portfolio questions straight away (mock data by default; callers can also pass an `x-api-key` header to query a live VoltView account).
+
+## Local setup in Claude Desktop (`stdio`)
 
 ### 1. Build locally
 
