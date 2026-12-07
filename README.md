@@ -9,7 +9,7 @@ An unofficial, read-only [Model Context Protocol (MCP)](https://modelcontextprot
 I built it to learn VoltView's API properly and to answer two questions their own server cannot answer by design:
 
 1. **What does it feel like before you have an account?** The official server needs a VoltView login. This one ships a `--mock` mode with a realistic 4-site UK portfolio, so anyone can try multi-site energy questions in Claude in under a minute.
-2. **Where should the server do the thinking?** Wrapping endpoints one-to-one leaves the model to join invoices, meters and tariffs by hand. Two composed tools (`audit_invoices`, `get_contract_renewals`) do that join in code and return only the findings.
+2. **Where should the server do the thinking?** Wrapping endpoints one-to-one leaves the model to join invoices, meters and tariffs by hand. Three composed tools (`audit_invoices`, `get_contract_renewals`, `find_weather_anomalies`) do the joins and the arithmetic in code and return the findings with their workings.
 
 ## Try it now (no install, no account)
 
@@ -36,7 +36,7 @@ The mock portfolio has 4 UK commercial sites (London, Manchester, Bristol, Birmi
    > Audit our latest supplier invoices against our tariffs. Flag overcharges and estimated readings with the MPAN and the GBP variance.
 
 3. **Weather-normalised anomaly check**
-   > Compare the last 6 months of consumption against heating degree days across the estate. Which site has a spike that weather does not explain, and what does its overnight load curve show?
+   > Which sites are using more energy than the weather explains over the last 6 months, and what does the worst one's overnight load curve show?
 
 4. **Scope 1 and 2 emissions brief**
    > Pull annual consumption, emissions by fuel source and emissions intensity for every site as a table for our quarterly ESG pack.
@@ -57,10 +57,20 @@ Checked against the published `openapi.json` on 7 December 2026. Offered as a fr
 
 | Tool | What it does | Endpoints joined |
 | --- | --- | --- |
-| `audit_invoices` | Matches each billed MPAN/MPRN to its site and tariff. Flags unit rates above contract, estimated reads, charges outside the contract period and meters not in the portfolio. | sites, meters (per site), tariffs, invoices |
+| `audit_invoices` | Matches each billed MPAN/MPRN to its site and tariff. Flags unit rates above contract, billed kWh above metered kWh, estimated reads, charges outside the contract period and meters not in the portfolio. | sites, meters (per site), tariffs, invoices, time series |
 | `get_contract_renewals` | Contracts expired or ending within a window (default 120 days), soonest first, with current rates and site annual spend. | sites, tariffs, annual spend |
+| `find_weather_anomalies` | Fits each site's monthly kWh against heating degree days on a baseline, then flags recent months well above the weather-expected level. | sites, time series, degree days (per site) |
 
-`audit_invoices` is deliberately conservative. It only claims an overcharge when the billed unit rate is above the *highest* contracted rate, so the GBP figure is a floor. On the mock portfolio it reports at least £3,668 on the EDF invoice from the rate alone. It does not yet reconcile billed consumption against metered data, which is where the rest of that invoice's roughly £7,180 problem sits; estimated reads are flagged for that follow-up.
+The rule for what goes in code: joins across endpoints, date maths, arithmetic and statistics, which a model does unreliably from raw JSON. Explaining, prioritising and writing the summary stay with the model. Each tool returns a `method` list and its intermediate numbers so the result can be checked.
+
+**`audit_invoices` reports a floor, not an estimate.** On the mock EDF invoice it finds at least £6,356:
+
+- £3,472 for volume: 52,400 kWh billed against 41,200 kWh metered, at the billed £0.31.
+- £2,884 for rate: £0.31 billed against a highest contracted rate of £0.24, on the metered units only so nothing is counted twice.
+
+The fixture's full overcharge is £7,180, which assumes the site's blended day and night rate of £0.22. The tool cannot know that split from an invoice with one unit rate, so it prices everything at the top contracted rate and understates on purpose.
+
+**`find_weather_anomalies` shows how far to trust it.** Each site comes back with the fitted slope, `r2`, and an `extrapolated` flag when a recent month is colder or warmer than anything in the baseline. On the mock portfolio it flags Trafford Park for October and November (about 28% and 36% above expected) and leaves the other three sites alone.
 
 ## Running it yourself
 
@@ -133,7 +143,7 @@ Request bodies are capped at 1 MiB and upstream calls time out after 30 seconds.
 
 ## Pass-through tools (14)
 
-All 16 tools are strictly read-only (`GET` requests only) and annotated with `readOnlyHint: true`. Where VoltView exposes both all-sites and per-site endpoints, a single tool handles both via an optional `siteId`.
+All 17 tools are strictly read-only (`GET` requests only) and annotated with `readOnlyHint: true`. Where VoltView exposes both all-sites and per-site endpoints, a single tool handles both via an optional `siteId`.
 
 | Tool | VoltView endpoint(s) | Required API scope |
 | --- | --- | --- |
@@ -159,7 +169,8 @@ This is a demo and a learning project, scoped accordingly.
 - **No caller authentication or OAuth.** The HTTP mode is meant for mock data. For a real account over the network, use VoltView's own server.
 - **Rate limiting is basic.** A per-IP, in-memory counter that is enough to stop a public demo being hammered. It does not hold across replicas and is no substitute for a gateway.
 - **Live mode is verified against the published spec, not a production account.** Paths, parameters and response types follow `openapi.json`, and the client is tested with a stubbed `fetch`. Real responses may differ from the spec.
-- **`audit_invoices` checks rates, not volumes.** It does not yet reconcile billed consumption against metered data, and it treats every invoice unit rate as GBP per kWh.
+- **`audit_invoices` has narrow reconciliation.** Billed and metered kWh are compared only for electricity at sites with a single electricity meter, because the site time series cannot be split by meter. It treats every invoice unit rate as GBP per kWh.
+- **`find_weather_anomalies` is a simple model.** A straight-line fit on a few baseline months, heating only. It is a screen for where to look, not measurement and verification.
 - **Mock filters are partial.** Dates move with today's date so the scenarios stay current, but the fixtures honour only some `from`, `to` and `lookback` filters.
 - **Not every key-enabled endpoint is wrapped.** Meter reads, site statistics, energy intensity and marginal carbon intensity are left out for now.
 - **Read-only by design.** No create, update or delete endpoints are exposed, and none will be.

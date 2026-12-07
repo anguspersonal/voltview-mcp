@@ -38,7 +38,7 @@ describe("Streamable HTTP MCP server", () => {
     }
   });
 
-  it("serves /health and handles all 16 tools over Streamable HTTP in mock mode", async () => {
+  it("serves /health and handles all 17 tools over Streamable HTTP in mock mode", async () => {
     const started = await startVoltViewHttpServer({
       mode: "mock",
       host: "127.0.0.1",
@@ -68,7 +68,7 @@ describe("Streamable HTTP MCP server", () => {
     await mcpClient.connect(transport);
 
     const { tools } = await mcpClient.listTools();
-    expect(tools).toHaveLength(16);
+    expect(tools).toHaveLength(17);
 
     const sitesRes = await mcpClient.callTool({
       name: "list_sites",
