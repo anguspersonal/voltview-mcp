@@ -32,11 +32,11 @@ describe("VoltView MCP server", () => {
     return mcpClient;
   }
 
-  it("registers all 14 read-only tools with readOnlyHint=true", async () => {
+  it("registers all 16 read-only tools with readOnlyHint=true", async () => {
     const client = await setupConnectedClient();
     const { tools } = await client.listTools();
 
-    expect(tools).toHaveLength(14);
+    expect(tools).toHaveLength(16);
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([...TOOL_NAMES].sort());
 

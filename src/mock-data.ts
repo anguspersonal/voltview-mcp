@@ -37,16 +37,83 @@ function addDays(base: Date, days: number): Date {
   return copy;
 }
 
-function monthStarts(referenceDate: Date, count: number): string[] {
-  const dates: string[] = [];
+/**
+ * Returns the start timestamps (YYYY-MM-01T00:00:00.000Z) of the last `count`
+ * completed calendar months prior to `referenceDate`, in chronological order.
+ */
+function completedMonthStarts(referenceDate: Date, count: number): Date[] {
+  const dates: Date[] = [];
   const year = referenceDate.getUTCFullYear();
   const month = referenceDate.getUTCMonth();
-  for (let i = count - 1; i >= 0; i--) {
-    const dt = new Date(Date.UTC(year, month - i, 1, 0, 0, 0));
-    dates.push(dt.toISOString());
+  for (let i = count; i >= 1; i--) {
+    dates.push(new Date(Date.UTC(year, month - i, 1, 0, 0, 0)));
   }
   return dates;
 }
+
+function monthEndDate(monthStart: Date): Date {
+  return new Date(
+    Date.UTC(monthStart.getUTCFullYear(), monthStart.getUTCMonth() + 1, 0),
+  );
+}
+
+// Realistic UK monthly climate baselines (index 0 = Jan .. 11 = Dec, base temp 15.5°C for UK HDD)
+const UK_MONTHLY_CLIMATE: ReadonlyArray<{
+  hdd: number;
+  cdd: number;
+  avgTemp: number;
+}> = [
+  { hdd: 328.0, cdd: 0.0, avgTemp: 4.9 }, // Jan
+  { hdd: 286.0, cdd: 0.0, avgTemp: 5.3 }, // Feb
+  { hdd: 248.0, cdd: 0.0, avgTemp: 7.5 }, // Mar
+  { hdd: 184.0, cdd: 0.0, avgTemp: 9.4 }, // Apr
+  { hdd: 112.0, cdd: 2.5, avgTemp: 12.6 }, // May
+  { hdd: 46.0, cdd: 11.4, avgTemp: 15.8 }, // Jun
+  { hdd: 24.0, cdd: 22.8, avgTemp: 17.9 }, // Jul
+  { hdd: 28.0, cdd: 19.6, avgTemp: 17.5 }, // Aug
+  { hdd: 74.0, cdd: 5.2, avgTemp: 14.7 }, // Sep
+  { hdd: 152.0, cdd: 0.4, avgTemp: 11.2 }, // Oct
+  { hdd: 238.0, cdd: 0.0, avgTemp: 7.6 }, // Nov
+  { hdd: 304.0, cdd: 0.0, avgTemp: 5.7 }, // Dec
+];
+
+const REGIONAL_TEMP_OFFSET: Record<string, number> = {
+  "site-ldn-hq": 1.1,
+  "site-man-hub": -0.8,
+  "site-brs-ret": 0.6,
+  "site-bhm-mfg": -0.3,
+};
+
+// Realistic 24-hour kW profiles reconciled to each site's monthly kWh (mean kW * 720h ≈ monthly kWh).
+const HOURLY_LOAD_PROFILES: Record<string, number[]> = {
+  // London HQ: ~51.5 kW avg -> ~37,100 kWh/month (low overnight ~22 kW, office daytime ~80-93 kW)
+  "site-ldn-hq": [
+    22.4, 21.8, 21.3, 21.1, 21.6, 23.8, 34.2, 58.6, 81.4, 89.2, 92.6, 91.4,
+    86.8, 88.5, 90.3, 87.9, 82.1, 69.4, 46.2, 33.5, 27.8, 25.4, 24.1, 23.0,
+  ],
+  // Manchester Hub (post-spike): ~158.6 kW avg -> ~114,200 kWh/month (stuck ~136 kW overnight baseload)
+  "site-man-hub": [
+    134.8, 136.2, 138.9, 141.4, 137.6, 135.2, 149.4, 168.5, 181.2, 188.6,
+    191.4, 186.9, 182.3, 184.7, 187.2, 185.4, 179.8, 168.2, 152.6, 142.8,
+    139.4, 137.1, 136.5, 135.4,
+  ],
+  // Bristol Retail: ~31.0 kW avg -> ~22,300 kWh/month (retail trading 08:00-20:00)
+  "site-brs-ret": [
+    11.8, 11.4, 11.2, 11.1, 11.3, 12.1, 15.8, 24.6, 41.2, 47.8, 51.4, 53.6,
+    54.2, 52.8, 51.9, 50.4, 48.7, 46.2, 42.1, 36.8, 23.4, 16.2, 13.4, 12.2,
+  ],
+  // Birmingham Mfg: ~57.2 kW avg -> ~41,200 kWh/month (shift 06:00-17:00, compressor peak 10:00-11:00)
+  "site-bhm-mfg": [
+    23.4, 22.8, 22.5, 22.2, 23.1, 29.6, 62.4, 84.8, 94.2, 99.6, 104.8, 101.2,
+    92.6, 95.4, 96.8, 91.5, 81.2, 56.4, 34.2, 28.6, 26.1, 25.2, 24.4, 23.9,
+  ],
+};
+
+// Pre-spike Manchester Hub profile (~110.0 kW avg -> ~79,200 kWh/month, normal ~58 kW overnight baseload)
+const MANCHESTER_PRE_SPIKE_PROFILE: number[] = [
+  56.4, 55.2, 54.8, 54.6, 55.9, 59.8, 86.4, 134.2, 158.6, 168.4, 172.8, 170.2,
+  164.5, 166.8, 169.4, 165.2, 156.8, 132.4, 94.6, 74.2, 65.8, 61.4, 58.9, 57.2,
+];
 
 const WEEKDAYS: Tariff["rates"][number]["daysOfWeek"] = [
   "MONDAY",
@@ -80,16 +147,21 @@ export interface MockPortfolioFixtures {
   emissions: EmissionsData[];
   degreeDaysBySite: Record<string, DegreeDays>;
   recommendations: EnergyRecommendation[];
+  spikeStartIso: string;
+  defaultCurveDate: string;
 }
 
 export function buildMockPortfolio(
   referenceDate: Date = new Date(),
 ): MockPortfolioFixtures {
-  const months = monthStarts(referenceDate, 6);
-  const latestMonthIso = months[months.length - 1] ?? referenceDate.toISOString();
-  const periodLabel = `${months[0]!.slice(0, 7)} to ${latestMonthIso.slice(0, 7)}`;
+  const monthDates = completedMonthStarts(referenceDate, 6);
+  const months = monthDates.map((d) => d.toISOString());
+  const latestMonthDate = monthDates[monthDates.length - 1]!;
+  const latestMonthEnd = monthEndDate(latestMonthDate);
+  const spikeStartDate = monthDates[4]!;
+  const periodLabel = `${months[0]!.slice(0, 7)} to ${months[months.length - 1]!.slice(0, 7)}`;
 
-  // Clifton Retail Courtyard electricity contract renews in 74 days (within 120-day procurement window)
+  // Clifton Retail Courtyard electricity & gas contracts renew in 74 days (within 120-day procurement window)
   const renewingStart = formatDate(addDays(referenceDate, -656));
   const renewingEnd = formatDate(addDays(referenceDate, 74));
 
@@ -336,31 +408,31 @@ export function buildMockPortfolio(
   const peakDemand: PeakDemand[] = [
     {
       siteId: "site-ldn-hq",
-      peak: 118.4,
-      timestamp: formatDate(addDays(referenceDate, -19)) + "T14:30:00.000Z",
-      averageDemand: 54.2,
-      loadFactor: 45.78,
+      peak: 104.6,
+      timestamp: formatDate(addDays(latestMonthEnd, -12)) + "T14:30:00.000Z",
+      averageDemand: 51.5,
+      loadFactor: 49.24,
     },
     {
       siteId: "site-man-hub",
-      peak: 284.6,
-      timestamp: formatDate(addDays(referenceDate, -11)) + "T03:00:00.000Z",
-      averageDemand: 142.8,
-      loadFactor: 50.18,
+      peak: 218.4,
+      timestamp: formatDate(addDays(latestMonthEnd, -6)) + "T03:00:00.000Z",
+      averageDemand: 158.6,
+      loadFactor: 72.62,
     },
     {
       siteId: "site-brs-ret",
-      peak: 64.2,
-      timestamp: formatDate(addDays(referenceDate, -24)) + "T12:00:00.000Z",
-      averageDemand: 31.4,
-      loadFactor: 48.91,
+      peak: 61.8,
+      timestamp: formatDate(addDays(latestMonthEnd, -16)) + "T12:00:00.000Z",
+      averageDemand: 31.0,
+      loadFactor: 50.16,
     },
     {
       siteId: "site-bhm-mfg",
-      peak: 214.8,
-      timestamp: formatDate(addDays(referenceDate, -8)) + "T10:30:00.000Z",
-      averageDemand: 98.6,
-      loadFactor: 45.9,
+      peak: 126.4,
+      timestamp: formatDate(addDays(latestMonthEnd, -4)) + "T10:30:00.000Z",
+      averageDemand: 57.2,
+      loadFactor: 45.25,
     },
   ];
 
@@ -532,15 +604,15 @@ export function buildMockPortfolio(
     },
   ];
 
-  // Monthly time series (6 months).
-  // Trafford Park (site-man-hub) spikes sharply in the latest 2 months (+34%) despite mild/lower HDD.
-  // Aston Precision (site-bhm-mfg) latest month actual metered electricity is 41,200 kWh,
-  // whereas its EDF invoice billed 52,400 kWh on an estimated read at an out-of-contract rate (£0.31/kWh vs £0.24/kWh).
+  // Monthly electricity time series for the last 6 completed calendar months.
+  // Trafford Park (site-man-hub) spikes sharply in the latest 2 completed months (+38%) despite milder HDD.
+  // Aston Precision (site-bhm-mfg) latest completed month metered electricity is 41,200 kWh,
+  // whereas its EDF invoice billed 52,400 kWh on an estimated read at £0.31/kWh (vs £0.24 day / £0.18 night).
   const monthlyKwhBySite: Record<string, number[]> = {
-    "site-ldn-hq": [36200, 35400, 34900, 35800, 36900, 37100],
+    "site-ldn-hq": [34800, 34400, 35100, 35800, 36600, 37100],
     "site-man-hub": [78400, 77900, 79200, 81100, 108400, 114200],
-    "site-brs-ret": [21100, 20800, 21400, 21900, 22100, 22300],
-    "site-bhm-mfg": [41800, 40900, 42100, 41500, 41900, 41200],
+    "site-brs-ret": [20600, 20400, 20900, 21400, 21900, 22300],
+    "site-bhm-mfg": [40800, 40500, 41100, 41500, 41900, 41200],
   };
 
   const blendedRateBySite: Record<string, number> = {
@@ -593,30 +665,13 @@ export function buildMockPortfolio(
     };
   });
 
-  // 24-hour representative load curve for each site (hourly kW).
-  // Trafford Park shows abnormally high overnight baseload (185-210 kW between 00:00 and 05:00) consistent with stuck BMS night setback.
-  const baseDayIso = formatDate(addDays(referenceDate, -3));
+  const defaultCurveDate = formatDate(addDays(latestMonthEnd, -2));
   const loadCurves: LoadCurve[] = sites.map((site) => {
-    const hourlyKw = Array.from({ length: 24 }, (_, hour) => {
-      const isBusinessHour = hour >= 7 && hour <= 18;
-      if (site.id === "site-man-hub") {
-        // Anomalous flat overnight baseload + morning shift spike
-        return isBusinessHour ? 245.0 + (hour % 4) * 9.5 : 194.0 + (hour % 3) * 4.5;
-      }
-      if (site.id === "site-ldn-hq") {
-        return isBusinessHour ? 86.0 + (hour % 5) * 6.4 : 22.5 + (hour % 3) * 1.5;
-      }
-      if (site.id === "site-brs-ret") {
-        return hour >= 8 && hour <= 20 ? 48.0 + (hour % 4) * 3.8 : 11.2 + (hour % 2) * 0.8;
-      }
-      // site-bhm-mfg
-      return hour >= 6 && hour <= 17 ? 168.0 + (hour % 5) * 10.2 : 34.0 + (hour % 3) * 2.1;
-    });
-
+    const profile = HOURLY_LOAD_PROFILES[site.id]!;
     return {
       siteId: site.id,
-      data: hourlyKw.map((val, hour) => ({
-        timestamp: `${baseDayIso}T${String(hour).padStart(2, "0")}:00:00.000Z`,
+      data: profile.map((val, hour) => ({
+        timestamp: `${defaultCurveDate}T${String(hour).padStart(2, "0")}:00:00.000Z`,
         value: round2(val),
         unit: "kW" as const,
       })),
@@ -690,53 +745,33 @@ export function buildMockPortfolio(
     },
   ];
 
-  // Degree days aligned to the same 6-month window.
-  // Notice that in the latest 2 months HDD actually stayed moderate/slightly lower (162 -> 158 -> 149) for Manchester,
-  // proving Trafford Park's +34% consumption jump is non-weather-driven!
-  const hddProfiles: Record<string, Array<{ hdd: number; cdd: number; avgTemp: number }>> = {
-    "site-ldn-hq": [
-      { hdd: 112.4, cdd: 4.2, avgTemp: 12.1 },
-      { hdd: 118.6, cdd: 3.1, avgTemp: 11.7 },
-      { hdd: 124.2, cdd: 1.5, avgTemp: 11.3 },
-      { hdd: 131.8, cdd: 0.4, avgTemp: 10.8 },
-      { hdd: 136.4, cdd: 0.0, avgTemp: 10.4 },
-      { hdd: 139.2, cdd: 0.0, avgTemp: 10.1 },
-    ],
-    "site-man-hub": [
-      { hdd: 154.2, cdd: 1.2, avgTemp: 10.4 },
-      { hdd: 158.8, cdd: 0.8, avgTemp: 10.1 },
-      { hdd: 162.4, cdd: 0.2, avgTemp: 9.8 },
-      { hdd: 159.1, cdd: 0.0, avgTemp: 10.0 },
-      { hdd: 151.6, cdd: 0.0, avgTemp: 10.6 },
-      { hdd: 148.9, cdd: 0.0, avgTemp: 10.8 },
-    ],
-    "site-brs-ret": [
-      { hdd: 118.0, cdd: 2.4, avgTemp: 11.9 },
-      { hdd: 121.5, cdd: 1.8, avgTemp: 11.6 },
-      { hdd: 126.3, cdd: 0.9, avgTemp: 11.2 },
-      { hdd: 129.8, cdd: 0.2, avgTemp: 10.9 },
-      { hdd: 132.1, cdd: 0.0, avgTemp: 10.7 },
-      { hdd: 134.5, cdd: 0.0, avgTemp: 10.5 },
-    ],
-    "site-bhm-mfg": [
-      { hdd: 138.4, cdd: 1.9, avgTemp: 11.0 },
-      { hdd: 141.2, cdd: 1.1, avgTemp: 10.8 },
-      { hdd: 145.6, cdd: 0.4, avgTemp: 10.5 },
-      { hdd: 148.9, cdd: 0.0, avgTemp: 10.2 },
-      { hdd: 150.4, cdd: 0.0, avgTemp: 10.1 },
-      { hdd: 147.8, cdd: 0.0, avgTemp: 10.3 },
-    ],
-  };
-
+  // Degree days derived from authentic UK calendar-month climate curves.
+  // For Manchester, the final completed month has a mild spell (HDD dips ~7% below the prior month)
+  // while consumption rises to 114,200 kWh (+41% over baseline), isolating the non-weather anomaly.
   const degreeDaysBySite: Record<string, DegreeDays> = {};
   for (const site of sites) {
-    const profile = hddProfiles[site.id]!;
-    const data = months.map((ts, idx) => ({
-      date: ts.slice(0, 10),
-      hdd: round2(profile[idx]!.hdd),
-      cdd: round2(profile[idx]!.cdd),
-      avgTemp: round2(profile[idx]!.avgTemp),
-    }));
+    const tempOffset = REGIONAL_TEMP_OFFSET[site.id] ?? 0;
+    const data = monthDates.map((dt, idx) => {
+      const climate = UK_MONTHLY_CLIMATE[dt.getUTCMonth()]!;
+      let avgTemp = climate.avgTemp + tempOffset;
+      let hdd = Math.max(0, climate.hdd - tempOffset * 18);
+      const cdd = Math.max(0, climate.cdd + tempOffset * 3.5);
+
+      if (site.id === "site-man-hub" && idx === 5) {
+        const prevClimate = UK_MONTHLY_CLIMATE[monthDates[4]!.getUTCMonth()]!;
+        const prevHdd = Math.max(0, prevClimate.hdd - tempOffset * 18);
+        hdd = round2(prevHdd * 0.93);
+        avgTemp = round2(prevClimate.avgTemp + tempOffset + 0.6);
+      }
+
+      return {
+        date: formatDate(dt),
+        hdd: round2(hdd),
+        cdd: round2(cdd),
+        avgTemp: round2(avgTemp),
+      };
+    });
+
     degreeDaysBySite[site.id] = {
       siteId: site.id,
       period: {
@@ -749,15 +784,18 @@ export function buildMockPortfolio(
     };
   }
 
-  const invChargeStart = formatDate(addDays(referenceDate, -35));
-  const invChargeEnd = formatDate(addDays(referenceDate, -5));
-  const invDate = formatDate(addDays(referenceDate, -2));
-  const invDueDate = formatDate(addDays(referenceDate, 26));
+  // Align invoice billing period strictly to the latest completed calendar month
+  const invChargeStart = formatDate(latestMonthDate);
+  const invChargeEnd = formatDate(latestMonthEnd);
+  const invDate = formatDate(addDays(latestMonthEnd, 3));
+  const invDueDate = formatDate(addDays(latestMonthEnd, 33));
 
-  // Invoices: Aston Precision Engineering (MPAN 1400072918345) has a clear billing discrepancy:
-  // - Metered consumption in timeSeries/cost for the month is 41,200 kWh (~£9,459.00 net including standing charges)
-  // - EDF invoice billed 52,400 kWh using an ESTIMATED reading at an out-of-contract rate (£0.31/kWh instead of £0.24 day / £0.18 night)
-  // - Resulting net charge £16,639.00 vs expected ~£9,459.00 -> ~£7,180.00 overcharge before VAT.
+  // Invoices for all 4 sites' electricity MPANs.
+  // London, Manchester, and Bristol are clean actual-read bills matching metered consumption.
+  // Aston Precision Engineering (MPAN 1400072918345) has a clear billing discrepancy:
+  // - Metered consumption for the completed month is 41,200 kWh (~£9,459.00 net at £0.22 blended + £395 standing)
+  // - EDF billed 52,400 kWh on an ESTIMATED read at £0.31/kWh (above the £0.24 day / £0.18 night contract)
+  // - Net billed £16,639.00 vs expected £9,459.00 -> £7,180.00 net overcharge (£8,616.00 inc. VAT).
   const invoices: InvoiceDocument[] = [
     {
       documentType: "invoice",
@@ -796,6 +834,52 @@ export function buildMockPortfolio(
                   date: invChargeEnd,
                   type: "actual",
                   reading: "482910.00",
+                  unit: "kWh",
+                  register: "day",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      documentType: "invoice",
+      isStatement: false,
+      supplierName: "EDF Business",
+      supplierAccountNumber: "EDF-COM-902183",
+      customerName: "Meridian Commercial Estates Ltd",
+      billingAddress: "Unit 14 Westinghouse Road, Manchester, M17 1PY",
+      items: [
+        {
+          itemType: "invoice",
+          invoiceNumber: "INV-EDF-2026-4418",
+          invoiceDate: invDate,
+          dueDate: invDueDate,
+          chargeStartDate: invChargeStart,
+          chargeEndDate: invChargeEnd,
+          netAmount: 24392.0,
+          vatAmount: 4878.4,
+          totalAmount: 29270.4,
+          previousBalance: 0.0,
+          outstandingBalance: 29270.4,
+          supplyPoints: [
+            {
+              mpanMprn: "1600083412987",
+              supplyType: "electricity",
+              meterSerialNumber: "E22M614902",
+              consumption: { total: 114200.0, unit: "kWh" },
+              charges: {
+                unitRate: 0.21,
+                standingCharge: 410.0,
+                netAmount: 24392.0,
+                totalAmount: 29270.4,
+              },
+              meterReadings: [
+                {
+                  date: invChargeEnd,
+                  type: "actual",
+                  reading: "1428600.00",
                   unit: "kWh",
                   register: "day",
                 },
@@ -904,7 +988,7 @@ export function buildMockPortfolio(
       id: "rec-001",
       title: "Fix overnight BMS baseload at Trafford Park Distribution Hub",
       description:
-        "Overnight demand between 00:00 and 05:00 sits near 195 kW despite falling heating degree days, pointing to an overridden HVAC night-setback schedule.",
+        "Overnight demand between 00:00 and 05:00 jumped from ~56 kW to ~138 kW despite milder heating degree days, pointing to an overridden HVAC night-setback schedule.",
       potentialSavings: 24800.0,
       priority: "HIGH",
       category: "BMS & Controls",
@@ -929,7 +1013,8 @@ export function buildMockPortfolio(
     },
     {
       id: "rec-004",
-      title: "Shift compressor pre-charge off weekday peak at Aston Precision Engineering",
+      title:
+        "Shift compressor pre-charge off weekday peak at Aston Precision Engineering",
       description:
         "Moving scheduled air-compressor charging before 07:00 shifts roughly 14% of load onto the £0.18/kWh night rate and reduces 10:30 maximum demand.",
       potentialSavings: 3910.0,
@@ -952,6 +1037,8 @@ export function buildMockPortfolio(
     emissions,
     degreeDaysBySite,
     recommendations,
+    spikeStartIso: spikeStartDate.toISOString(),
+    defaultCurveDate,
   };
 }
 
@@ -1067,26 +1154,38 @@ export class MockVoltViewClient implements VoltViewClient {
   async getLoadCurve(
     params?: LoadCurveQueryParams,
   ): Promise<LoadCurve | LoadCurve[]> {
-    const convertUnit = (lc: LoadCurve): LoadCurve => {
-      if (!params?.unit || params.unit === "kW") return lc;
-      // 1-hour intervals: kWh equals average kW over the hour
+    const requestedDate =
+      params?.from && !Number.isNaN(Date.parse(params.from))
+        ? params.from.slice(0, 10)
+        : this.fixtures.defaultCurveDate;
+
+    const isPreSpikeRequest =
+      Boolean(params?.from) &&
+      !Number.isNaN(Date.parse(params!.from!)) &&
+      Date.parse(params!.from!) < Date.parse(this.fixtures.spikeStartIso);
+
+    const buildCurveForSite = (siteId: string): LoadCurve => {
+      const unit = params?.unit ?? "kW";
+      const profile =
+        siteId === "site-man-hub" && isPreSpikeRequest
+          ? MANCHESTER_PRE_SPIKE_PROFILE
+          : HOURLY_LOAD_PROFILES[siteId]!;
+
       return {
-        siteId: lc.siteId,
-        data: lc.data.map((pt) => ({
-          timestamp: pt.timestamp,
-          value: round2(pt.value),
-          unit: "kWh" as const,
+        siteId,
+        data: profile.map((val, hour) => ({
+          timestamp: `${requestedDate}T${String(hour).padStart(2, "0")}:00:00.000Z`,
+          value: round2(val),
+          unit,
         })),
       };
     };
 
     if (params?.siteId) {
       this.assertSiteExists(params.siteId);
-      return convertUnit(
-        this.fixtures.loadCurves.find((item) => item.siteId === params.siteId)!,
-      );
+      return buildCurveForSite(params.siteId);
     }
-    return this.fixtures.loadCurves;
+    return this.fixtures.sites.map((s) => buildCurveForSite(s.id));
   }
 
   async getTimeSeries(
@@ -1100,7 +1199,7 @@ export class MockVoltViewClient implements VoltViewClient {
         granularity,
         data: ts.data.map((pt) => ({
           timestamp: pt.timestamp,
-          value: unit === "kW" ? round2(pt.value / 730) : pt.value,
+          value: unit === "kW" ? round2(pt.value / 720) : pt.value,
           unit,
         })),
       };

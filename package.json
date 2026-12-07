@@ -8,6 +8,7 @@
     "voltview-mcp": "./dist/index.js"
   },
   "files": [
+    "LICENSE",
     "dist",
     "README.md"
   ],

@@ -1,42 +1,85 @@
 # voltview-mcp
 
-A standalone, read-only [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server for the [VoltView](https://voltview.co.uk) UK commercial energy API (`https://api.voltview.co.uk`).
+An unofficial, read-only [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server for the [VoltView](https://voltview.co.uk) UK commercial energy API, with a no-login demo portfolio and a few notes from reading the API closely.
 
-It includes a `--mock` mode backed by a realistic 4-site UK commercial portfolio so you can test multi-site energy workflows in Claude Desktop in 60 seconds without generating an API key.
+> **This is not VoltView's MCP server.** VoltView runs its own at `https://api.voltview.co.uk/mcp`, with OAuth sign-in and the `mcp:connect` scope. If you are a VoltView customer, use theirs. This project is independent and is not affiliated with or endorsed by VoltView.
 
-## Zero-install remote connector (Claude.ai + Claude Desktop)
+## Why this exists
 
-To let someone test the portfolio without cloning the repo or installing Node, run `voltview-mcp` over stateless Streamable HTTP (`POST /mcp`, plus `GET /health`):
+I built it to learn VoltView's API properly and to answer two questions their own server cannot answer by design:
 
-```bash
-npm install
-npm run build
-npm run start:http
-# Listening on http://127.0.0.1:3000/mcp (mock mode; optional x-api-key pass-through enabled)
+1. **What does it feel like before you have an account?** The official server needs a VoltView login. This one ships a `--mock` mode with a realistic 4-site UK portfolio, so anyone can try multi-site energy questions in Claude in under a minute.
+2. **Where should the server do the thinking?** Wrapping endpoints one-to-one leaves the model to join invoices, meters and tariffs by hand. Two composed tools (`audit_invoices`, `get_contract_renewals`) do that join in code and return only the findings.
+
+## Try it now (no install, no account)
+
+A mock-only instance is hosted at:
+
 ```
-
-Deploy the included `Dockerfile` to Fly.io, Railway, Render, or Cloud Run (defaults to `MCP_TRANSPORT=http`, `VOLTVIEW_MOCK=true`, `PORT=3000`). Once deployed at an HTTPS URL:
+https://voltview-mcp-production.up.railway.app/mcp
+```
 
 1. In Claude.ai or Claude Desktop, open **Settings -> Connectors -> Add custom connector**.
-2. Paste `https://<your-host>/mcp` and save.
-3. Start asking portfolio questions straight away (mock data by default; callers can also pass an `x-api-key` header to query a live VoltView account).
+2. Paste the URL above and save.
+3. Ask one of the prompts below.
 
-## Local setup in Claude Desktop (`stdio`)
+The hosted instance serves fixture data only. It does not accept VoltView API keys; to query a real account, run the server locally (see below).
 
-### 1. Build locally
+## Prompts to try
+
+The mock portfolio has 4 UK commercial sites (London, Manchester, Bristol, Birmingham) with valid-format 13-digit MPANs and 10-digit MPRNs, and three planted problems: a contract expiring inside 120 days, a consumption spike that weather does not explain, and an invoice billed on an estimated read above the contracted rate.
+
+1. **Contract renewal watch**
+   > Which of my energy contracts expire in the next 120 days, what are we paying now, and what should we tender first?
+
+2. **Invoice audit**
+   > Audit our latest supplier invoices against our tariffs. Flag overcharges and estimated readings with the MPAN and the GBP variance.
+
+3. **Weather-normalised anomaly check**
+   > Compare the last 6 months of consumption against heating degree days across the estate. Which site has a spike that weather does not explain, and what does its overnight load curve show?
+
+4. **Scope 1 and 2 emissions brief**
+   > Pull annual consumption, emissions by fuel source and emissions intensity for every site as a table for our quarterly ESG pack.
+
+5. **Savings priorities**
+   > Combine annual spend, peak demand and energy recommendations into a ranked action list for next quarter, ordered by GBP savings.
+
+## Notes from reading the API
+
+Checked against the published `openapi.json` on 7 December 2026. Offered as a friendly bug report; happy to be told I have misread something.
+
+- **`DELETE /v1/meter/delete/{meterId}` accepts API keys.** The spec lists `apiKeyAuth` on this endpoint, but `POST /v1/api-keys` only issues read scopes (`sites:read`, `meters:read`, `consumption:read`, `costs:read`, `invoices:read`, `tariffs:read`, `mcp:connect`). If no key can hold a write scope, marking the endpoint `sessionJwt` only would make the spec match the read-key model. If a key can, that is worth a second look.
+- **Solar and battery endpoints are session-only.** `GET /v1/assets`, `/v1/assets/solar` and `/v1/assets/batteries` are read-only but do not accept API keys, so an integration built on keys cannot see on-site generation. They are left out here for that reason.
+- **The MCP docs link is not live yet.** The OAuth metadata points to `docs.voltview.co.uk/integrations/mcp`, which currently returns "Page Not Found".
+- **Who an MCP connector serves.** A single-site SME will rarely add a connector. The value sits with multi-site estate and property managers, energy consultants, and finance or ESG teams running the same renewal checks, billing audits and emissions reports every month across dozens of meters. The five prompts above are written for them.
+
+## Composed tools
+
+| Tool | What it does | Endpoints joined |
+| --- | --- | --- |
+| `audit_invoices` | Matches each billed MPAN/MPRN to its site and tariff. Flags unit rates above contract, estimated reads, charges outside the contract period and meters not in the portfolio. | sites, meters (per site), tariffs, invoices |
+| `get_contract_renewals` | Contracts expired or ending within a window (default 120 days), soonest first, with current rates and site annual spend. | sites, tariffs, annual spend |
+
+`audit_invoices` is deliberately conservative. It only claims an overcharge when the billed unit rate is above the *highest* contracted rate, so the GBP figure is a floor. On the mock portfolio it reports at least £3,668 on the EDF invoice from the rate alone. It does not yet reconcile billed consumption against metered data, which is where the rest of that invoice's roughly £7,180 problem sits; estimated reads are flagged for that follow-up.
+
+## Running it yourself
+
+### Claude Desktop over `stdio`
+
+#### 1. Build locally
 
 ```bash
 npm install
 npm run build
 ```
 
-### 2. Add to `claude_desktop_config.json`
+#### 2. Add to `claude_desktop_config.json`
 
 Config location:
 - **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
 - **Windows:** `%APPDATA%\Claude\claude_desktop_config.json`
 
-#### Mock mode (no API key needed)
+**Mock mode (no API key needed)**
 
 ```json
 {
@@ -49,7 +92,7 @@ Config location:
 }
 ```
 
-#### Live mode (real VoltView API key)
+**Live mode (real VoltView API key)**
 
 ```json
 {
@@ -67,28 +110,30 @@ Config location:
 
 Restart Claude Desktop after saving the config. In live mode, the client sends credentials strictly in the `x-api-key` header and never sets `Authorization: Bearer` (VoltView rejects API keys sent in `Authorization` and rejects requests carrying both headers).
 
-## Copy-paste prompts to try in `--mock` mode
+### Streamable HTTP
 
-The mock portfolio contains 4 UK commercial sites (London, Manchester, Bristol, Birmingham) with valid 13-digit UK MPANs, 10-digit MPRNs, a contract expiring within 120 days, a non-weather-driven consumption spike, and an estimated-read invoice overcharge.
+```bash
+npm install
+npm run build
+npm run start:http
+```
 
-1. **Contract renewal watch:**
-   > Check all sites and tariffs across my portfolio. Which contracts expire within the next 120 days, what rates are we currently paying, and what should we tender first?
+This serves stateless Streamable HTTP on `POST /mcp`, plus `GET /health`. The included `Dockerfile` runs the same thing in mock mode.
 
-2. **Weather-normalised anomaly check:**
-   > Compare the last 6 months of consumption against heating degree days across the estate. Which site has a consumption spike that weather does not explain, and what does its hourly load curve show overnight?
+The HTTP server has no caller authentication, so its defaults are cautious:
 
-3. **Invoice validation audit:**
-   > Cross-check our latest supplier invoices against our active tariffs and metered consumption. Flag any billing discrepancies, estimated readings, or overcharges with the MPAN and exact GBP variance.
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `HOST` | `0.0.0.0` in mock mode, `127.0.0.1` in live mode | A live server holds a real account key, so it stays on loopback unless you set `HOST` yourself and put your own auth in front. |
+| `MCP_ALLOWED_ORIGINS` | none | Comma-separated browser origins allowed to call the server. Requests with an unlisted `Origin` get 403. Requests with no `Origin` (Claude's connector backend, curl) are unaffected. |
+| `VOLTVIEW_ALLOW_KEY_PASSTHROUGH` | off | When on, a caller's `x-api-key` is forwarded to VoltView for that request. Off by default so a public demo never invites real credentials. |
+| `MCP_RATE_LIMIT_PER_MINUTE` | `120` | Per-IP, in-memory. `0` disables. |
 
-4. **Scope 1 and 2 emissions brief:**
-   > Pull annual consumption, carbon emissions by fuel source, and emissions intensity for every site so I can drop a summary table into our quarterly ESG pack.
+Request bodies are capped at 1 MiB and upstream calls time out after 30 seconds.
 
-5. **Portfolio savings priorities:**
-   > Combine our annual spend, peak demand, and energy recommendations into a ranked action list for the next quarter, ordered by GBP savings.
+## Pass-through tools (14)
 
-## Tool surface (14 read-only tools)
-
-All tools are strictly read-only (`GET` requests only) and annotated with `readOnlyHint: true`. Where VoltView exposes both all-sites and per-site endpoints, a single tool handles both via an optional `siteId`.
+All 16 tools are strictly read-only (`GET` requests only) and annotated with `readOnlyHint: true`. Where VoltView exposes both all-sites and per-site endpoints, a single tool handles both via an optional `siteId`.
 
 | Tool | VoltView endpoint(s) | Required API scope |
 | --- | --- | --- |
@@ -107,11 +152,17 @@ All tools are strictly read-only (`GET` requests only) and annotated with `readO
 | `get_degree_days` | `GET /v1/sites/{siteId}/degreeDays` | `consumption:read` |
 | `get_energy_recommendations` | `GET /v1/energyRecommendation` | `emissions:read` |
 
-## Product and OpenAPI notes on `mcp:connect`
+## Known limitations
 
-- **Who this serves:** Single-site SME customers will rarely wire up an MCP client; the main value sits with multi-site estate and property managers, energy consultants, and finance or ESG teams running recurring renewal checks, degree-day-normalised anomaly reviews, billing audits, and Scope 2 reporting across dozens of meters.
-- **Read-only boundary and OpenAPI spec note:** `POST /v1/api-keys` creates personal scoped read keys (`sites:read`, `meters:read`, `consumption:read`, `costs:read`, `invoices:read`, `tariffs:read`, `mcp:connect`). In VoltView's live `openapi.json`, `DELETE /v1/meter/delete/{meterId}` is currently tagged with `apiKeyAuth` (listing a `meters:write` scope that `POST /v1/api-keys` does not issue). This server keeps a hard read-only boundary (`GET` only) and omits all mutating endpoints. Tightening that OpenAPI security tag to `sessionJwt` only would align the spec with the read-key model.
-- **On-site assets (`solar` / `batteries`):** `GET /v1/assets`, `GET /v1/assets/solar`, and `GET /v1/assets/batteries` currently accept `sessionJwt` only in `openapi.json`, so they are excluded here until `apiKeyAuth` is enabled for them.
+This is a demo and a learning project, scoped accordingly.
+
+- **No caller authentication or OAuth.** The HTTP mode is meant for mock data. For a real account over the network, use VoltView's own server.
+- **Rate limiting is basic.** A per-IP, in-memory counter that is enough to stop a public demo being hammered. It does not hold across replicas and is no substitute for a gateway.
+- **Live mode is verified against the published spec, not a production account.** Paths, parameters and response types follow `openapi.json`, and the client is tested with a stubbed `fetch`. Real responses may differ from the spec.
+- **`audit_invoices` checks rates, not volumes.** It does not yet reconcile billed consumption against metered data, and it treats every invoice unit rate as GBP per kWh.
+- **Mock filters are partial.** Dates move with today's date so the scenarios stay current, but the fixtures honour only some `from`, `to` and `lookback` filters.
+- **Not every key-enabled endpoint is wrapped.** Meter reads, site statistics, energy intensity and marginal carbon intensity are left out for now.
+- **Read-only by design.** No create, update or delete endpoints are exposed, and none will be.
 
 ## Development
 
