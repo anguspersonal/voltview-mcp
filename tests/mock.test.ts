@@ -35,24 +35,72 @@ describe("MockVoltViewClient fixtures", () => {
     expect(renewingSoon.some((t) => t.siteId === "site-brs-ret")).toBe(true);
   });
 
-  it("includes a consumption spike against falling degree days at Trafford Park", async () => {
+  it("uses completed calendar months and realistic UK seasonal weather with a Manchester anomaly", async () => {
     const ts = await client.getTimeSeries({ siteId: "site-man-hub" });
     const dd = await client.getDegreeDays({ siteId: "site-man-hub" });
 
     expect(Array.isArray(ts)).toBe(false);
     if (!Array.isArray(ts)) {
+      // On 2026-12-07, last 6 completed months are Jun..Nov 2026 (no partial Dec)
+      expect(ts.data[0]!.timestamp.slice(0, 7)).toBe("2026-06");
+      expect(ts.data[ts.data.length - 1]!.timestamp.slice(0, 7)).toBe("2026-11");
+
       const baseline = ts.data[0]!.value;
       const latest = ts.data[ts.data.length - 1]!.value;
       expect(latest).toBeGreaterThan(baseline * 1.25);
     }
 
-    const earlierHdd = dd.data[2]!.hdd;
-    const latestHdd = dd.data[dd.data.length - 1]!.hdd;
-    expect(latestHdd).toBeLessThan(earlierHdd);
+    // Summer July (index 1) has realistic UK summer temperature (>15°C) and low HDD (<50)
+    const july = dd.data[1]!;
+    expect(july.date).toBe("2026-07-01");
+    expect(july.avgTemp).toBeGreaterThan(15);
+    expect(july.hdd).toBeLessThan(50);
+
+    // Manchester final month dips below prior month HDD while usage climbs
+    const prevHdd = dd.data[4]!.hdd;
+    const latestHdd = dd.data[5]!.hdd;
+    expect(latestHdd).toBeLessThan(prevHdd);
   });
 
-  it("includes an invoice discrepancy at Aston Precision Engineering", async () => {
+  it("reconciles hourly load curves with monthly kWh and honours pre-spike vs post-spike dates", async () => {
+    const sites = await client.listSites();
+    for (const site of sites) {
+      const lc = await client.getLoadCurve({ siteId: site.id });
+      const ts = await client.getTimeSeries({ siteId: site.id });
+      if (!Array.isArray(lc) && !Array.isArray(ts)) {
+        const avgKw =
+          lc.data.reduce((sum, pt) => sum + pt.value, 0) / lc.data.length;
+        const impliedMonthlyKwh = avgKw * 720;
+        const actualMonthlyKwh = ts.data[ts.data.length - 1]!.value;
+        expect(Math.abs(impliedMonthlyKwh - actualMonthlyKwh) / actualMonthlyKwh).toBeLessThan(
+          0.03,
+        );
+      }
+    }
+
+    // Manchester pre-spike (August) vs post-spike (November) overnight load
+    const preSpike = await client.getLoadCurve({
+      siteId: "site-man-hub",
+      from: "2026-08-15T00:00:00.000Z",
+    });
+    const postSpike = await client.getLoadCurve({
+      siteId: "site-man-hub",
+      from: "2026-11-20T00:00:00.000Z",
+    });
+
+    if (!Array.isArray(preSpike) && !Array.isArray(postSpike)) {
+      expect(preSpike.data[0]!.timestamp).toBe("2026-08-15T00:00:00.000Z");
+      expect(postSpike.data[0]!.timestamp).toBe("2026-11-20T00:00:00.000Z");
+      // Overnight 03:00 demand jumped from ~55 kW pre-spike to ~141 kW post-spike
+      expect(preSpike.data[3]!.value).toBeLessThan(65);
+      expect(postSpike.data[3]!.value).toBeGreaterThan(130);
+    }
+  });
+
+  it("covers all 4 sites with electricity invoices and isolates the Birmingham overcharge", async () => {
     const invoices = await client.getInvoices();
+    expect(invoices).toHaveLength(4);
+
     const edfInvoice = invoices.find((inv) =>
       inv.items?.some((item) => item.invoiceNumber === "INV-EDF-2026-4419"),
     );
