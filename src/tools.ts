@@ -2,7 +2,11 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { VoltViewClient } from "./client.js";
 import { VoltViewApiError } from "./client.js";
-import { auditInvoices, getContractRenewals } from "./analysis.js";
+import {
+  auditInvoices,
+  findWeatherAnomalies,
+  getContractRenewals,
+} from "./analysis.js";
 
 const READ_ONLY_ANNOTATIONS = {
   readOnlyHint: true,
@@ -100,6 +104,7 @@ export const TOOL_NAMES = [
   "get_energy_recommendations",
   "audit_invoices",
   "get_contract_renewals",
+  "find_weather_anomalies",
 ] as const;
 
 export function registerVoltViewTools(
@@ -325,7 +330,7 @@ export function registerVoltViewTools(
 
   server.tool(
     "audit_invoices",
-    "Audit supplier invoices against contracted tariffs in one call. Matches each billed MPAN/MPRN to its site and tariff, then flags unit rates above contract (with a minimum GBP overcharge), estimated readings, charges outside the contract period, and unmatched meters. Prefer this over joining get_invoices, get_tariffs and get_site_meters by hand (requires sites:read, meters:read, tariffs:read, invoices:read).",
+    "Audit supplier invoices against contracted tariffs in one call. Matches each billed MPAN/MPRN to its site and tariff, then flags unit rates above contract and billed kWh above metered kWh (each with a GBP figure), estimated readings, charges outside the contract period, and unmatched meters. Prefer this over joining get_invoices, get_tariffs and get_site_meters by hand (requires sites:read, meters:read, tariffs:read, invoices:read; consumption:read enables the metered comparison).",
     {
       siteId: z
         .string()
@@ -357,5 +362,47 @@ export function registerVoltViewTools(
     READ_ONLY_ANNOTATIONS,
     async ({ withinDays }) =>
       runTool(() => getContractRenewals(client, { withinDays })),
+  );
+
+  server.tool(
+    "find_weather_anomalies",
+    "Find sites whose recent consumption is higher than the weather explains. Fits each site's monthly kWh against heating degree days on a baseline, predicts the most recent months, and flags those well above expectation, with the fit and per-month workings shown. Prefer this over comparing get_time_series and get_degree_days by eye (requires sites:read, consumption:read).",
+    {
+      siteId: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Optional site identifier. Omit to check every site."),
+      months: z
+        .number()
+        .int()
+        .min(4)
+        .max(36)
+        .optional()
+        .describe("Completed months of history to use (default 6)."),
+      recentMonths: z
+        .number()
+        .int()
+        .min(1)
+        .max(6)
+        .optional()
+        .describe("Most recent months to test against the earlier baseline (default 2)."),
+      thresholdPct: z
+        .number()
+        .min(1)
+        .max(200)
+        .optional()
+        .describe("Flag a month when actual exceeds weather-expected by more than this percentage (default 15)."),
+    },
+    READ_ONLY_ANNOTATIONS,
+    async ({ siteId, months, recentMonths, thresholdPct }) =>
+      runTool(() =>
+        findWeatherAnomalies(client, {
+          siteId,
+          months,
+          recentMonths,
+          thresholdPct,
+        }),
+      ),
   );
 }
